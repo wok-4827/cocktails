@@ -15,17 +15,18 @@ Nach jeder Änderung an einer Datei in `sw.js` die `VERSION` erhöhen, sonst zei
 
 ## Auf dem iPhone einrichten
 
-1. `cocktails.json` auf das iPhone bringen, z. B. per AirDrop in „Dateien“.
+1. `cocktails.json` in iCloud Drive ablegen. Das ist die Master-Datei.
 2. Die Seite in Safari öffnen, „Teilen“ → „Zum Home-Bildschirm“.
 3. Die App **vom Home-Bildschirm** öffnen und dort „Cocktails laden“ wählen (Safari und Home-Bildschirm
    haben getrennte Speicher).
 
-„Daten sichern“ schreibt alles in eine neue `cocktails.json`. Diese Datei lässt sich wieder laden, auch auf
-einem anderen Gerät. Wer die App vom Home-Bildschirm löscht, löscht auch die Daten.
+Die App arbeitet mit einer eigenen Kopie. Damit Änderungen in die Master-Datei kommen: „Daten sichern“ →
+„In Dateien sichern“ → denselben iCloud-Ordner wählen und die vorhandene `cocktails.json` ersetzen. Wer die App vom Home-Bildschirm löscht, löscht auch die Daten.
 
 ## Dateiformat
 
-`{"cocktails": [{name, alcohol_ml, volume_ml, ratings: [Do, Ju, Ma, Mo], ingredients: {Zutat: Menge}}],
+`{"cocktails": [{name, alcohol_ml, volume_ml, ratings: [Do, Ju, Ma, Mo], ingredients: {Zutat: Menge}, eigen}],
 "ingredients_meta": [{name, group, alcohol_percent}], "zutatenlisten": [{name, zutaten}]}`
 
 Mengen sind Text: Zahl in cl, `x` für „nach Bedarf“ oder mit eigener Einheit wie `50 g`. `zutatenlisten` ist optional.
+`eigen: true` kennzeichnet auf dem Gerät angelegte Cocktails; nur sie lassen sich ganz bearbeiten und löschen.

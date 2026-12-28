@@ -2,7 +2,7 @@
 // Offline-Betrieb: hält die Seite selbst bereit. Die Cocktails speichert app.js.
 // VERSION bei jeder Änderung an einer der Dateien erhöhen, sonst zeigen die Geräte weiter den alten Stand.
 // Alle Seiten unter derselben github.io-Adresse teilen sich den Speicher, daher der Vorsatz "cocktails-".
-const VERSION = "1";
+const VERSION = "2";
 const PREFIX = "cocktails-seite-";
 const SHELL = PREFIX + VERSION;
 const FILES = ["./", "app.js", "style.css", "icon.png"];

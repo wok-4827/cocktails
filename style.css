@@ -77,6 +77,8 @@ select {
 }
 .more span { color: var(--sub); font-size: 15px; font-weight: 400; white-space: pre; }
 
+.more + .more { margin-top: 8px; }
+
 /* Zutatenauswahl */
 details.card { margin-bottom: 8px; }
 summary, .locked {
@@ -143,3 +145,6 @@ summary span:first-child { flex: 1; }
 .ingredient small { display: block; }
 .ingredient input[type=text] { width: 100px; padding: 8px 10px; border-radius: 8px; background: var(--bg); text-align: right; }
 .ingredient select { background: var(--bg); }
+.ingredient.edit { grid-template-columns: 1fr 84px 32px; gap: 8px; padding-right: 8px; }
+.ingredient.edit select, .ingredient.edit input[type=text] { width: 100%; }
+.remove { min-height: 44px; color: var(--red); }
