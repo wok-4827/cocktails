@@ -1,0 +1,31 @@
+# Cocktails
+
+Web-App zum Finden von Cocktails nach Zutaten, gedacht für den Home-Bildschirm des iPhones.
+Hier liegt nur das Programm. Die Cocktails lädt man auf dem Gerät aus einer Datei; sie werden samt
+Bewertungen und Änderungen nur dort gespeichert und nie hochgeladen.
+
+## Veröffentlichen (GitHub Pages)
+
+1. Auf GitHub ein öffentliches Repository anlegen, z. B. `cocktails`.
+2. `index.html`, `app.js`, `style.css`, `sw.js`, `icon.png` und bei Bedarf diese `README.md` hochladen
+   („Add file“ → „Upload files“). **Nicht** die Datei `cocktails.json`.
+3. „Settings“ → „Pages“ → „Deploy from a branch“ → `main`, Ordner `/ (root)`.
+
+Nach jeder Änderung an einer Datei in `sw.js` die `VERSION` erhöhen, sonst zeigen die Geräte weiter den alten Stand.
+
+## Auf dem iPhone einrichten
+
+1. `cocktails.json` auf das iPhone bringen, z. B. per AirDrop in „Dateien“.
+2. Die Seite in Safari öffnen, „Teilen“ → „Zum Home-Bildschirm“.
+3. Die App **vom Home-Bildschirm** öffnen und dort „Cocktails laden“ wählen (Safari und Home-Bildschirm
+   haben getrennte Speicher).
+
+„Daten sichern“ schreibt alles in eine neue `cocktails.json`. Diese Datei lässt sich wieder laden, auch auf
+einem anderen Gerät. Wer die App vom Home-Bildschirm löscht, löscht auch die Daten.
+
+## Dateiformat
+
+`{"cocktails": [{name, alcohol_ml, volume_ml, ratings: [Do, Ju, Ma, Mo], ingredients: {Zutat: Menge}}],
+"ingredients_meta": [{name, group, alcohol_percent}], "zutatenlisten": [{name, zutaten}]}`
+
+Mengen sind Text: Zahl in cl, `x` für „nach Bedarf“ oder mit eigener Einheit wie `50 g`. `zutatenlisten` ist optional.
