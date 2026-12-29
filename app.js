@@ -14,6 +14,31 @@ const TOP_RATING = 4.5, TOP_COUNT = 5;     // "Wichtigste fehlende Zutaten"
 const number = (v, digits) => v.toFixed(digits).replace(".", ",");
 const byName = (a, b) => a.localeCompare(b, "de");
 
+const isPicture = v => typeof v === "string" && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(v);
+
+// Bilddatei: {"cocktailbilder": [{ name, bild, quelle }]}. null, wenn es keine ist.
+function readPictures(text) {
+  let file;
+  try { file = JSON.parse(text); } catch { return null; }
+  if (!file || !Array.isArray(file.cocktailbilder)) return null;
+  return file.cocktailbilder.filter(p => p && typeof p.name === "string" && isPicture(p.bild));
+}
+
+// Ergänzt Bilder über den Namen (Akzente und Satzzeichen egal); eigene Fotos bleiben. Ergebnis: Anzahl
+function addPictures(db, pictures) {
+  const key = name => name.toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "");
+  const found = new Map(pictures.map(p => [key(p.name), p]));
+  let count = 0;
+  for (const c of realCocktails(db)) {
+    const picture = found.get(key(c.name));
+    if (!picture || c.eigen || (c.bild && !c.bildquelle)) continue;
+    c.bild = picture.bild;
+    c.bildquelle = String(picture.quelle || "unbekannt");
+    count++;
+  }
+  return count;
+}
+
 // Prüft die Datei und ergänzt Fehlendes (die Xcode-App lässt leere Angaben beim Export weg).
 function readDatabase(text) {
   let file;
@@ -33,6 +58,8 @@ function readDatabase(text) {
       ingredients: Object.fromEntries(Object.entries(isObject(c.ingredients) ? c.ingredients : {})
         .map(([name, amount]) => [name, String(amount)])),
       ...(c.eigen === true ? { eigen: true } : {}),   // auf dem Gerät angelegt
+      ...(isPicture(c.bild) ? { bild: c.bild } : {}),
+      ...(isPicture(c.bild) && typeof c.bildquelle === "string" ? { bildquelle: c.bildquelle } : {}),   // fehlt bei eigenen Fotos
     })),
     ingredients_meta: file.ingredients_meta.map(m => ({
       name: m.name, group: m.group, alcohol_percent: isNumber(m.alcohol_percent) ? m.alcohol_percent : null })),
@@ -240,9 +267,19 @@ function startApp() {
 
   async function importFile(file) {
     try {
-      const fresh = readDatabase(await file.text());
+      const text = await file.text(), pictures = readPictures(text);
+      if (pictures) {
+        if (!data) throw new Error("Das ist die Bilddatei. Bitte zuerst die Cocktails laden.");
+        let count = 0;
+        if (await change(db => { count = addPictures(db, pictures); })) {
+          render();
+          alert(`${count} Bilder wurden ergänzt.`);
+        }
+        return;
+      }
+      const fresh = readDatabase(text);
       if (data && data.geaendert && !confirm("Auf diesem Gerät gibt es Änderungen, die noch nicht gesichert sind. "
-          + "Die neue Datei ersetzt alle Bewertungen, Mengen und eigenen Cocktails. Trotzdem laden?")) return;
+          + "Die neue Datei ersetzt alle Bewertungen, Mengen, Fotos und eigenen Cocktails. Trotzdem laden?")) return;
       if (!fresh.zutatenlisten) {   // Datei der Xcode-App: eigene Zutatenlisten behalten
         fresh.zutatenlisten = data ? data.zutatenlisten : [];
         if (data && data.geaendert && data.zutatenlisten.length) fresh.geaendert = true;
@@ -316,7 +353,7 @@ function startApp() {
       create, more,
       el("p", { id: "status", className: "note", textContent: statusText() }),
       button("reset plain", "Daten sichern", exportFile),
-      fileButton("Neue Cocktaildatei laden", "reset plain"),
+      fileButton("Cocktail- oder Bilddatei laden", "reset plain"),
     ];
   }
 
@@ -414,6 +451,7 @@ function startApp() {
   function hitRow({ id, cocktail, average, missing }, path, showMissing) {
     const ratings = RATERS.map((name, i) => cocktail.ratings[i] === null ? "" : `${name} ${number(cocktail.ratings[i], 1)}`);
     return el("a", { className: "row", href: "#" + [...path, id].map(encodeURIComponent).join("/") },
+      cocktail.bild ? picture(cocktail, "thumb") : null,
       el("strong", { textContent: cocktail.name }),
       el("div", { className: "facts" },
         average !== null ? el("span", { className: "own", textContent: "★ " + number(average, 1) }) : null,
@@ -471,6 +509,45 @@ function startApp() {
         el("div", { className: "card" }, ...hits.map(h => hitRow(h, [mode, "liste"], false)))])];
   }
 
+  const picture = (c, className) => el("img", { className, alt: "", decoding: "async", src: c.bild });
+
+  // Verkleinert ein Foto auf höchstens 720 Pixel, damit Speicher und Datei klein bleiben
+  async function shrink(file) {
+    let bitmap;
+    try { bitmap = await createImageBitmap(file); } catch { throw new Error("Dieses Bild kann nicht gelesen werden."); }
+    const scale = Math.min(1, 720 / Math.max(bitmap.width, bitmap.height));
+    const canvas = el("canvas", { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff";   // durchsichtige Stellen
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const result = canvas.toDataURL("image/jpeg", 0.75);
+    if (!isPicture(result)) throw new Error("Dieses Bild kann nicht verarbeitet werden.");
+    return result;
+  }
+
+  function photoButtons(id, c) {
+    const input = el("input", { type: "file", accept: "image/*", hidden: true });
+    input.onchange = async () => {
+      const file = input.files[0];
+      input.value = "";
+      if (!file) return;
+      try {
+        const bild = await shrink(file);
+        if (await change((_, copy) => { const x = copy.get(id); x.bild = bild; delete x.bildquelle; })) render();
+      } catch (e) { alert(e.message); }
+    };
+    return el("div", {}, button("reset plain", c.bild ? "Foto ersetzen" : "Foto hinzufügen", () => input.click()), input,
+      c.bild ? button("reset", "Foto entfernen", async () => {
+        if (confirm(`Foto von „${c.name}“ entfernen?`) && await change((_, copy) => {
+          const x = copy.get(id);
+          delete x.bild;
+          delete x.bildquelle;
+        })) render();
+      }) : null);
+  }
+
   function stars(value) {
     const on = el("span", { textContent: "★★★★★" });
     on.style.width = Math.min(100, value * 20) + "%";
@@ -487,6 +564,8 @@ function startApp() {
         + (relative === null ? "" : ` (${number(relative, 1)} %)`)],
     ];
     return [
+      c.bild ? picture(c, "photo") : null,
+      c.bild && c.bildquelle ? el("p", { className: "small", textContent: "Bild: " + c.bildquelle }) : null,
       el("h2", { className: "title", textContent: c.name }),
       el("div", { className: "card meta" }, ...facts.map(([label, value]) =>
         el("div", {}, el("small", { textContent: label }), value))),
@@ -502,6 +581,7 @@ function startApp() {
       own === null ? null : el("p", { className: "small", textContent: `Ø ${number(own, 2)} (`
         + RATERS.filter((_, i) => settings.raters[i] && c.ratings[i] !== null).join(", ") + ")" }),
       button("reset plain", "Bewertungen bearbeiten", () => go(mode, "liste", id, "bewerten")),
+      photoButtons(id, c),
     ];
   }
 

@@ -25,8 +25,12 @@ Die App arbeitet mit einer eigenen Kopie. Damit Änderungen in die Master-Datei 
 
 ## Dateiformat
 
-`{"cocktails": [{name, alcohol_ml, volume_ml, ratings: [Do, Ju, Ma, Mo], ingredients: {Zutat: Menge}, eigen}],
+`{"cocktails": [{name, alcohol_ml, volume_ml, ratings: [Do, Ju, Ma, Mo], ingredients: {Zutat: Menge}, eigen, bild, bildquelle}],
 "ingredients_meta": [{name, group, alcohol_percent}], "zutatenlisten": [{name, zutaten}]}`
 
 Mengen sind Text: Zahl in cl, `x` für „nach Bedarf“ oder mit eigener Einheit wie `50 g`. `zutatenlisten` ist optional.
 `eigen: true` kennzeichnet auf dem Gerät angelegte Cocktails; nur sie lassen sich ganz bearbeiten und löschen.
+`bild` ist ein JPEG als `data:`-Adresse, `bildquelle` fehlt bei eigenen Fotos.
+
+Eine Bilddatei `{"cocktailbilder": [{name, bild, quelle}]}` ergänzt Bilder, ohne sonst etwas zu ändern oder eigene Fotos
+zu ersetzen. Bilder und Cocktaildaten nicht ins Repository hochladen.
