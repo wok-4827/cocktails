@@ -23,9 +23,12 @@ Nach jeder Änderung an einer Datei in `sw.js` die `VERSION` erhöhen, sonst zei
 Die App arbeitet mit einer eigenen Kopie. Damit Änderungen in die Master-Datei kommen: „Daten sichern“ →
 „In Dateien sichern“ → denselben iCloud-Ordner wählen und die vorhandene `cocktails.json` ersetzen. Wer die App vom Home-Bildschirm löscht, löscht auch die Daten.
 
+„Einstellungen sichern“ schreibt Ersatzregeln, Bewerter-Auswahl, „Nur alkoholfrei“, Sortierung und angehakte Zutaten in
+`cocktails_settings.json`; sie gehört in denselben iCloud-Ordner. Geladen werden beide Dateien über „Datei laden“.
+
 ## Dateiformat
 
-`{"cocktails": [{name, alcohol_ml, volume_ml, ratings: [Do, Ju, Ma, Mo], ingredients: {Zutat: Menge}, eigen, bild, bildquelle}],
+`{"cocktails": [{name, alcohol_ml, volume_ml, ratings: [Do, Ju, Ma, Mo], ingredients: {Zutat: Menge}, eigen, notiz, bild, bildquelle}],
 "ingredients_meta": [{name, group, alcohol_percent}], "zutatenlisten": [{name, zutaten}]}`
 
 Mengen sind Text: Zahl in cl, `x` für „nach Bedarf“ oder mit eigener Einheit wie `50 g`. `zutatenlisten` ist optional.

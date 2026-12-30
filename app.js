@@ -11,8 +11,62 @@
 const RATERS = ["Do", "Ju", "Ma", "Mo"];   // Reihenfolge wie in der Datei
 const TOP_RATING = 4.5, TOP_COUNT = 5;     // "Wichtigste fehlende Zutaten"
 
+// Gleichwertige Zutaten: [Name, Zutaten, von Anfang an eingeschaltet]. Nie Alkohol mit Alkoholfreiem mischen.
+const SUBSTITUTES = [
+  ["Sahne", ["Sahne", "Sahne (leicht geschlagen)", "Sahne (steif geschlagen)"], true],
+  ["Triple Sec", ["Cointreau", "Triple Sec Curaçao"], true],
+  ["Schaumwein", ["Champagner", "Cava", "Prosecco", "Sekt"], true],
+  ["Weinbrand", ["Brandy", "Cognac"], true],
+  ["Kaffeelikör", ["Kaffeelikör", "Espressolikör"], true],
+  ["Cacaolikör", ["Cacaolikör (braun)", "Cacaolikör (weiß)"], true],
+  ["Pfefferminzlikör", ["Pfefferminzlikör (grün)", "Pfefferminzlikör (weiß)"], true],
+  ["Galliano", ["Galliano", "Galliano Vanilla"], true],
+  ["Portwein", ["Port (Ruby)", "Port (Tawny)"], true],
+  ["Kaffee", ["Kaffee (heiß)", "Kaffee (kalt)"], true],
+  ["Trinkschokolade", ["Schokolade (heiß)", "Schokolade (kalt)"], true],
+  ["Alle Orangenliköre", ["Cointreau", "Triple Sec Curaçao", "Curaçao Orange Likör", "Grand Marnier"], false],
+  ["Zitrone und Limette", ["Zitronensaft", "Limettensaft"], false],
+  ["Rum", ["Rum (weiß)", "Rum (braun)", "Rum (Jamaican)"], false],
+  ["Whisky", ["Whiskey (Bourbon)", "Whiskey (Irish)", "Whisky (Scotch)"], false],
+  ["Cranberry und Preiselbeere", ["Cranberrysaft", "Preiselbeersaft"], false],
+  ["Kokos, süß", ["Cream of Coconut", "Kokossirup"], false],
+];
+
 const number = (v, digits) => v.toFixed(digits).replace(".", ",");
 const byName = (a, b) => a.localeCompare(b, "de");
+
+const DEFAULTS = {
+  rules: {},   // geänderte Ersatzregeln: { Name: true/false }
+  alcoholFree: false, raters: RATERS.map(() => true),
+  selected: { enthalten: [], vorhanden: [] },
+  sorting: { enthalten: { key: "fehlt", up: true }, vorhanden: { key: "bewertung", up: false } },
+};
+
+// Übernimmt nur gültige Einstellungen; für alles andere gilt der Standard
+function cleanSettings(input) {
+  const given = input && typeof input === "object" ? input : {};
+  const list = v => Array.isArray(v) ? v.filter(x => typeof x === "string") : [];
+  const sorting = mode => {
+    const v = given.sorting?.[mode];
+    return v && ["fehlt", "bewertung", "name"].includes(v.key) && typeof v.up === "boolean"
+      ? { key: v.key, up: v.up } : { ...DEFAULTS.sorting[mode] };
+  };
+  return {
+    rules: Object.fromEntries(SUBSTITUTES.map(([rule]) => [rule, given.rules?.[rule]]).filter(([, on]) => typeof on === "boolean")),
+    alcoholFree: given.alcoholFree === true,
+    raters: RATERS.map((_, i) => given.raters?.[i] !== false),
+    selected: { enthalten: list(given.selected?.enthalten), vorhanden: list(given.selected?.vorhanden) },
+    sorting: { enthalten: sorting("enthalten"), vorhanden: sorting("vorhanden") },
+  };
+}
+
+// Einstellungsdatei: {"cocktails_settings": { … }}. null, wenn es keine ist.
+function readSettings(text) {
+  let file;
+  try { file = JSON.parse(text); } catch { return null; }
+  const content = file && file.cocktails_settings;
+  return content && typeof content === "object" && !Array.isArray(content) ? cleanSettings(content) : null;
+}
 
 const isPicture = v => typeof v === "string" && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(v);
 
@@ -58,6 +112,7 @@ function readDatabase(text) {
       ingredients: Object.fromEntries(Object.entries(isObject(c.ingredients) ? c.ingredients : {})
         .map(([name, amount]) => [name, String(amount)])),
       ...(c.eigen === true ? { eigen: true } : {}),   // auf dem Gerät angelegt
+      ...(typeof c.notiz === "string" && c.notiz.trim() ? { notiz: c.notiz } : {}),
       ...(isPicture(c.bild) ? { bild: c.bild } : {}),
       ...(isPicture(c.bild) && typeof c.bildquelle === "string" ? { bildquelle: c.bildquelle } : {}),   // fehlt bei eigenen Fotos
     })),
@@ -87,7 +142,36 @@ function indexCocktails(db) {
 
 const isAlcoholFree = c => !c.alcohol_ml;
 const relativeAlcohol = c => c.volume_ml > 0 && c.alcohol_ml !== null ? c.alcohol_ml / c.volume_ml * 100 : null;
-const missingIn = (c, available) => Object.keys(c.ingredients).filter(name => !available.has(name)).sort(byName);
+
+// Zutat → Stellvertreter ihrer Gruppe aus gleichwertigen Zutaten. rules: { Name der Regel: true/false }
+function substitution(rules = {}) {
+  let sets = [];
+  for (const [rule, names, standard] of SUBSTITUTES) {
+    if (!(rules[rule] ?? standard)) continue;
+    const joined = new Set(names);   // Regeln mit gemeinsamen Zutaten wirken zusammen
+    sets = sets.filter(set => {
+      if (![...set].some(name => joined.has(name))) return true;
+      set.forEach(name => joined.add(name));
+      return false;
+    });
+    sets.push(joined);
+  }
+  const map = new Map(sets.flatMap(set => [...set].map(name => [name, [...set][0]])));
+  return name => map.get(name) || name;
+}
+const unchanged = name => name;
+
+// Fehlende Zutaten; von mehreren gleichwertigen nur die erste
+function missingIn(c, available, same = unchanged) {
+  const have = new Set([...available].map(same)), missing = new Map();
+  for (const name of Object.keys(c.ingredients).sort(byName))
+    if (!have.has(same(name)) && !missing.has(same(name))) missing.set(same(name), name);
+  return [...missing.values()];
+}
+
+// Einträge, deren gespeichertes Volumen nicht zu den Mengen passt
+const wrongVolumes = db => realCocktails(db).filter(c =>
+  Math.abs(totals(c.ingredients, db.ingredients_meta).volume_ml - c.volume_ml) > 0.6);
 
 // raters: je Bewerter true/false, ob er in den Durchschnitt eingeht
 function average(c, raters) {
@@ -107,10 +191,10 @@ function totals(ingredients, meta) {
   let volume = 0, alcohol = 0;
   for (const [name, amount] of Object.entries(ingredients)) {
     const strength = percent.get(name) || 0;
+    const cl = centiliters(amount);
+    volume += (cl || 0) * 10;
     // Alkohol ohne Mengenangabe zählt als Spritzer (0,1 cl), damit der Cocktail nicht als alkoholfrei gilt
-    const ml = (centiliters(amount) ?? (strength ? 0.1 : 0)) * 10;
-    volume += ml;
-    alcohol += ml * strength / 100;
+    alcohol += (cl ?? 0.1) * 10 * strength / 100;
   }
   const round = v => Math.round(v * 100) / 100;
   return { volume_ml: round(volume), alcohol_ml: round(alcohol) };
@@ -152,28 +236,32 @@ function ingredientGroups(meta) {
 }
 
 // Treffer: [{ id, cocktail, average, missing }]. mode "enthalten": Cocktails mit allen gewählten Zutaten
-// (ohne Auswahl alle), "vorhanden": nur mit den gewählten Zutaten mixbar.
-function findCocktails(index, mode, selected, { alcoholFree, raters }) {
+// (ohne Auswahl alle), "vorhanden": nur mit den gewählten Zutaten mixbar,
+// auf Wunsch auch solche, denen bis zu maxMissing Zutaten fehlen. same: siehe substitution.
+function findCocktails(index, mode, selected, { alcoholFree, raters }, same = unchanged, maxMissing = 0) {
   const hits = [];
   for (const [id, cocktail] of index) {
     if (alcoholFree && !isAlcoholFree(cocktail)) continue;
-    const missing = mode === "enthalten" && !selected.size ? [] : missingIn(cocktail, selected);
-    const fits = mode === "enthalten" ? [...selected].every(name => name in cocktail.ingredients) : !missing.length;
+    const missing = mode === "enthalten" && !selected.size ? [] : missingIn(cocktail, selected, same);
+    const fits = mode === "enthalten"
+      ? [...selected].every(name => Object.keys(cocktail.ingredients).some(other => same(other) === same(name)))
+      : missing.length <= maxMissing;
     if (fits) hits.push({ id, cocktail, average: average(cocktail, raters), missing });
   }
   return hits;
 }
 
 // Zutaten, die als einzige für gut bewertete Cocktails fehlen: [{ name, hits }], die häufigsten zuerst
-function topMissing(index, selected, { alcoholFree, raters }) {
+function topMissing(index, selected, { alcoholFree, raters }, same = unchanged) {
   const found = new Map();
   for (const [id, cocktail] of index) {
     const value = average(cocktail, raters);
     if (value === null || value < TOP_RATING || (alcoholFree && !isAlcoholFree(cocktail))) continue;
-    const missing = missingIn(cocktail, selected);
+    const missing = missingIn(cocktail, selected, same);
     if (missing.length !== 1) continue;
-    if (!found.has(missing[0])) found.set(missing[0], []);
-    found.get(missing[0]).push({ id, cocktail, average: value, missing });
+    const key = same(missing[0]);
+    if (!found.has(key)) found.set(key, []);
+    found.get(key).push({ id, cocktail, average: value, missing });
   }
   return [...found].map(([name, hits]) => ({ name, hits: sortHits(hits, { key: "bewertung", up: false }) }))
     .sort((a, b) => b.hits.length - a.hits.length || byName(a.name, b.name)).slice(0, TOP_COUNT);
@@ -202,12 +290,9 @@ function startApp() {
   const scroll = {};
   const trail = [];         // besuchte Ansichten, um "eine zurück" von "neu geöffnet" zu unterscheiden
 
-  let settings = {
-    alcoholFree: false, raters: RATERS.map(() => true),
-    selected: { enthalten: [], vorhanden: [] },
-    sorting: { enthalten: { key: "fehlt", up: true }, vorhanden: { key: "bewertung", up: false } },
-  };
-  try { settings = { ...settings, ...JSON.parse(localStorage.getItem("cocktails-einstellungen")) }; } catch { /* Standard */ }
+  let settings = cleanSettings(null);
+  try { settings = cleanSettings(JSON.parse(localStorage.getItem("cocktails-einstellungen"))); } catch { /* Standard */ }
+  let same = substitution(settings.rules);
   const saveSettings = () => {
     try { localStorage.setItem("cocktails-einstellungen", JSON.stringify(settings)); } catch { /* gilt nur bis zum Schließen */ }
   };
@@ -226,6 +311,7 @@ function startApp() {
     const b = el("button", { type: "button", className }, ...content);
     const update = () => b.setAttribute("aria-pressed", isOn());
     b.onclick = () => { action(); update(); };
+    b.update = update;
     update();
     return b;
   }
@@ -267,9 +353,18 @@ function startApp() {
 
   async function importFile(file) {
     try {
-      const text = await file.text(), pictures = readPictures(text);
+      const text = await file.text(), pictures = readPictures(text), loaded = readSettings(text);
+      if (loaded) {
+        settings = loaded;
+        same = substitution(settings.rules);
+        if (data) use(data);   // entfernt angehakte Zutaten, die es nicht gibt
+        saveSettings();
+        if (data) render(); else startView("Die Einstellungen sind geladen. Jetzt fehlt noch die Datei cocktails.json.");
+        if (data) alert("Die Einstellungen wurden geladen.");
+        return;
+      }
       if (pictures) {
-        if (!data) throw new Error("Das ist die Bilddatei. Bitte zuerst die Cocktails laden.");
+        if (!data) throw new Error("Das ist die Bilddatei. Bitte zuerst die Datei cocktails.json laden.");
         let count = 0;
         if (await change(db => { count = addPictures(db, pictures); })) {
           render();
@@ -294,20 +389,26 @@ function startApp() {
     }
   }
 
-  // Teilen-Menü des iPhones ("In Dateien sichern"), sonst als Download
-  async function exportFile() {
-    const { geaendert, ...content } = data;
-    const file = new File([JSON.stringify(content, null, 2)], "cocktails.json", { type: "application/json" });
+  // Teilen-Menü des iPhones ("In Dateien sichern"), sonst als Download. Ergebnis: false, wenn abgebrochen
+  async function sendFile(name, content) {
+    const file = new File([JSON.stringify(content, null, 2)], name, { type: "application/json" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file] }); } catch (e) {
         if (e.name !== "AbortError") alert("Sichern nicht möglich: " + e.message);
-        return;
+        return false;
       }
     } else {
       const url = URL.createObjectURL(file);
-      el("a", { href: url, download: file.name }).click();
+      el("a", { href: url, download: name }).click();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     }
+    return true;
+  }
+  const exportSettings = () => sendFile("cocktails_settings.json", { cocktails_settings: settings });
+
+  async function exportFile() {
+    const { geaendert, ...content } = data;
+    if (!await sendFile("cocktails.json", content)) return;
     if (!geaendert) return;
     delete data.geaendert;
     await store(data).catch(() => {});   // schlimmstenfalls bleibt der Hinweis stehen
@@ -339,6 +440,8 @@ function startApp() {
   function homeView() {
     const more = button("more", "Datenbank bearbeiten", () => { search = ""; go("datenbank"); });
     more.append(el("span", { textContent: "›" }));
+    const substitutes = button("more", "Gleichwertige Zutaten", () => go("ersatz"));
+    substitutes.append(el("span", { textContent: `${knownRules().filter(isActive).length} aktiv  ›` }));
     const create = button("more", "Eigenen Cocktail anlegen", () => go("neu"));
     create.append(el("span", { textContent: "›" }));
     return [
@@ -350,10 +453,32 @@ function startApp() {
       el("h2", { textContent: "Durchschnitt berechnen für" }),
       el("div", { className: "card two" }, ...RATERS.map((name, i) => toggle("check", [el("span", { textContent: name })],
         () => settings.raters[i], () => { settings.raters[i] = !settings.raters[i]; saveSettings(); }))),
-      create, more,
+      substitutes, create, more,
       el("p", { id: "status", className: "note", textContent: statusText() }),
       button("reset plain", "Daten sichern", exportFile),
-      fileButton("Cocktail- oder Bilddatei laden", "reset plain"),
+      button("reset plain", "Einstellungen sichern", exportSettings),
+      fileButton("Datei laden", "reset plain"),
+      el("p", { className: "small", textContent: "„Datei laden“ erkennt selbst, ob es Cocktails, Einstellungen oder Bilder sind." }),
+    ];
+  }
+
+  const isActive = ([rule, , standard]) => settings.rules[rule] ?? standard;
+  function knownRules() {   // nur Regeln, zu denen die Datei mindestens zwei Zutaten kennt
+    const known = new Set(data.ingredients_meta.map(m => m.name));
+    return SUBSTITUTES.map(([rule, names, standard]) => [rule, names.filter(name => known.has(name)), standard])
+      .filter(([, names]) => names.length > 1);
+  }
+
+  function substituteView() {
+    return [
+      el("p", { className: "small hint", textContent: "Hast du eine Zutat einer Gruppe, gelten die anderen als vorhanden. "
+        + "Das gilt für beide Suchen. Beim Cocktail steht, was ersetzt wird." }),
+      el("div", { className: "card" }, ...knownRules().map(entry => toggle("check",
+        [el("span", {}, entry[0], el("small", { textContent: entry[1].join(", ") }))], () => isActive(entry), () => {
+          settings.rules = { ...settings.rules, [entry[0]]: !isActive(entry) };
+          same = substitution(settings.rules);
+          saveSettings();
+        }))),
     ];
   }
 
@@ -370,9 +495,23 @@ function startApp() {
     const updates = [];
     const update = () => {
       const selected = selection(mode);
-      show.textContent = `Cocktails anzeigen (${findCocktails(index, mode, selected, settings).length})`;
+      show.textContent = `Cocktails anzeigen (${findCocktails(index, mode, selected, settings, same).length})`;
       reset.hidden = !selected.size;
       updates.forEach(u => u(selected));
+    };
+    const plain = text => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const item = ({ name, alcohol_percent: percent }) => {
+      const node = toggle("check",
+        [el("span", { textContent: name }), percent ? el("small", { textContent: String(percent).replace(".", ",") + " %" }) : null]
+          .filter(Boolean),
+        () => settings.selected[mode].includes(name), () => {
+          const chosen = settings.selected[mode];
+          settings.selected[mode] = chosen.includes(name) ? chosen.filter(n => n !== name) : [...chosen, name];
+          saveSettings();
+          update();
+        });
+      updates.push(node.update);
+      return node;
     };
     const section = group => {
       if (isLocked(group)) return el("div", { className: "card locked" }, group.name,
@@ -385,14 +524,7 @@ function startApp() {
       });
       const node = el("details", { className: "card", open: open.has(group.name) },
         el("summary", {}, el("span", { textContent: group.name }), badge),
-        ...group.items.map(({ name, alcohol_percent: percent }) => toggle("check",
-          [el("span", { textContent: name }), percent ? el("small", { textContent: String(percent).replace(".", ",") + " %" }) : null],
-          () => settings.selected[mode].includes(name), () => {
-            const chosen = settings.selected[mode];
-            settings.selected[mode] = chosen.includes(name) ? chosen.filter(n => n !== name) : [...chosen, name];
-            saveSettings();
-            update();
-          })));
+        ...group.items.map(item));
       node.ontoggle = () => { if (node.open) open.add(group.name); else open.delete(group.name); };
       return node;
     };
@@ -407,8 +539,19 @@ function startApp() {
       lists.append(el("span", { textContent: (count ? `${count} gespeichert` : "speichern und laden") + "  ›" }));
       nodes.unshift(lists);
     }
+    // Suche über alle Gruppen; ohne Suchtext erscheinen wieder die Gruppen
+    const all = el("div", {}, ...nodes), found = el("div", { hidden: true });
+    const items = groups.filter(g => !isLocked(g)).flatMap(g => g.items).sort((a, b) => byName(a.name, b.name))
+      .map(m => [plain(m.name), item(m)]);
+    const find = textField("", "Zutat suchen", "Zutat suchen", value => {
+      const text = plain(value.trim());
+      const hits = items.filter(([name]) => name.includes(text)).map(([, node]) => node);
+      all.hidden = Boolean(text);
+      found.hidden = !text;
+      found.replaceChildren(hits.length ? el("div", { className: "card hits" }, ...hits) : note("Keine Zutat gefunden."));
+    });
     update();
-    return [...nodes, el("div", { className: "actions" }, show, reset)];
+    return [find, all, found, el("div", { className: "actions" }, show, reset)];
   }
 
   function savedView() {
@@ -455,7 +598,8 @@ function startApp() {
       el("strong", { textContent: cocktail.name }),
       el("div", { className: "facts" },
         average !== null ? el("span", { className: "own", textContent: "★ " + number(average, 1) }) : null,
-        showMissing ? el("span", { className: missing.length ? "orange" : "green", textContent: `${missing.length} fehlt` }) : null,
+        showMissing ? el("span", { className: missing.length ? "orange" : "green", textContent: missing.length === 1 ? "fehlt: " + missing[0]
+          : missing.length ? `${missing.length} fehlen` : "nichts fehlt" }) : null,
         isAlcoholFree(cocktail) ? el("span", { className: "green", textContent: "alkoholfrei" }) : null,
         cocktail.eigen ? el("span", { textContent: "eigener" }) : null),
       el("div", { className: "tags", textContent: ratings.filter(Boolean).join(" · ") }));
@@ -473,17 +617,18 @@ function startApp() {
     const selected = selection(mode);
     const card = el("div");
     const sorting = settings.sorting[mode];
-    const hits = findCocktails(index, mode, selected, settings);
+    const single = mode === "vorhanden" && option === "eine";
+    const hits = findCocktails(index, mode, selected, settings, same, single ? 1 : 0);
     const fill = () => {
       const shown = sortHits(hits.filter(h => matches(h.cocktail)), sorting);
       $("heading").textContent = count(shown.length);
       card.replaceChildren(shown.length ? el("div", { className: "card" },
-        ...shown.map(h => hitRow(h, [mode, "liste"], mode === "enthalten" && selected.size > 0)))
+        ...shown.map(h => hitRow(h, [mode, "liste"], single || (mode === "enthalten" && selected.size > 0))))
         : note("Keine Cocktails gefunden."));
     };
     const changed = () => { saveSettings(); fill(); };
     const select = el("select", {}, ...[["fehlt", "Fehlende Zutaten"], ["bewertung", "Bewertung"], ["name", "Name"]]
-      .filter(([key]) => mode === "enthalten" || key !== "fehlt")
+      .filter(([key]) => mode === "enthalten" || single || key !== "fehlt")
       .map(([key, textContent]) => el("option", { value: key, textContent, selected: key === sorting.key })));
     select.onchange = () => { sorting.key = select.value; changed(); };
     const direction = (text, up) => {
@@ -496,10 +641,11 @@ function startApp() {
     if (mode === "enthalten") { fill(); return list; }
 
     const choice = (key, text) => toggle("chip", [text], () => option === key, () => { option = key; render(); });
-    const picker = el("div", { className: "chips" }, choice("keine", "0 fehlende Zutaten"), choice("wichtigste", "Wichtigste fehlende"));
-    if (option === "keine") { fill(); return [picker, ...list]; }
+    const picker = el("div", { className: "chips" }, choice("keine", "Nichts fehlt"),
+      choice("eine", "Höchstens 1 fehlt"), choice("wichtigste", "Wichtigste fehlende"));
+    if (option !== "wichtigste") { fill(); return [picker, ...list]; }
     $("heading").textContent = "Fehlende Zutaten";
-    const top = topMissing(index, selected, settings);
+    const top = topMissing(index, selected, settings, same);
     if (!top.length) return [picker, note("Keine Zutaten gefunden.\n"
       + "Es gibt keinen Cocktail mit Ø ab 4,5, dem genau eine Zutat fehlt.")];
     return [picker, el("p", { className: "small", textContent: "Mit nur einer dieser Zutaten zusätzlich "
@@ -556,7 +702,12 @@ function startApp() {
 
   function cocktailView(mode, id, c) {
     const selected = selection(mode);
-    const missing = mode === "enthalten" && !selected.size ? [] : missingIn(c, selected);
+    const have = new Set([...selected].map(same));
+    const hint = name => {
+      if (!selected.size && mode === "enthalten" || selected.has(name)) return null;
+      if (!have.has(same(name))) return el("small", { className: "orange", textContent: "fehlt" });
+      return el("small", { className: "green", textContent: "Ersatz: " + [...selected].filter(n => same(n) === same(name)).join(", ") });
+    };
     const own = average(c, settings.raters), relative = relativeAlcohol(c);
     const facts = [
       ["Volumen", number(c.volume_ml, 0) + " ml"],
@@ -572,8 +723,11 @@ function startApp() {
       el("h2", { textContent: "Zutaten" }),
       el("div", { className: "card" }, ...Object.keys(c.ingredients).sort(byName).map(name =>
         el("div", { className: "ingredient" },
-          el("div", {}, name, missing.includes(name) ? el("small", { className: "orange", textContent: "fehlt" }) : null),
+          el("div", {}, name, hint(name)),
           el("div", { className: "qty", textContent: amountText(c.ingredients[name]) })))),
+      ...(c.notiz ? [el("h2", { textContent: "Zubereitung und Notizen" }),
+        el("div", { className: "card notes", textContent: c.notiz })] : []),
+      button("reset plain", c.eigen ? "Cocktail bearbeiten" : "Mengen und Notizen bearbeiten", () => go(mode, "liste", id, "bearbeiten")),
       el("h2", { textContent: "Bewertungen" }),
       el("div", { className: "card raters" }, ...RATERS.map((name, i) => el("div", {}, el("small", { textContent: name }),
         c.ratings[i] === null ? "–" : stars(c.ratings[i]),
@@ -623,11 +777,26 @@ function startApp() {
         : note("Keine Cocktails gefunden."));
     };
     fill();
-    return [searchField(fill), el("p", { className: "small hint", textContent: "Cocktail antippen, um die Mengen zu ändern. "
+    const wrong = wrongVolumes(data).length;
+    const repair = button("reset plain", `Volumen bei ${count(wrong)} korrigieren`, async () => {
+      if (confirm(`Bei ${count(wrong)} passt das Volumen nicht zu den Mengen, meist fehlen Milchprodukte. Neu berechnen?`)
+          && await change(db => {
+            for (const c of wrongVolumes(db)) c.volume_ml = totals(c.ingredients, db.ingredients_meta).volume_ml;
+          })) render();
+    });
+    return [wrong ? repair : null, searchField(fill), el("p", { className: "small hint", textContent: "Cocktail antippen, um Mengen und Notizen zu ändern. "
       + "Eigene Cocktails lassen sich ganz bearbeiten und löschen." }), card];
   }
 
+  function noteField(value) {
+    const field = el("textarea", { value, rows: 4, placeholder: "z. B. shaken, Longdrinkglas, mit Minze garnieren" });
+    field.setAttribute("aria-label", "Zubereitung und Notizen");
+    return field;
+  }
+  function setNote(c, text) { if (text.trim()) c.notiz = text.trim(); else delete c.notiz; }
+
   function amountView(id, c) {
+    const notes = noteField(c.notiz || "");
     const fields = Object.keys(c.ingredients).sort(byName).map(name =>
       [name, textField(c.ingredients[name], "Menge " + name, "Menge")]);
     return [
@@ -636,12 +805,16 @@ function startApp() {
         el("div", { className: "ingredient" }, el("div", { textContent: name }), field))),
       el("p", { className: "small", textContent: "Zahlen gelten in cl, x bedeutet „nach Bedarf“. "
         + "Volumen und Alkohol werden beim Speichern neu berechnet." }),
+      el("h2", { textContent: "Zubereitung und Notizen" }), notes,
       button("primary", "Speichern", async () => {
         const amounts = new Map(fields.map(([name, field]) => [name, cleanAmount(field.value)]));
         if ([...amounts.values()].includes("")) { alert("Bitte bei jeder Zutat eine Menge eintragen (oder x)."); return; }
-        if (![...amounts].some(([name, amount]) => amount !== c.ingredients[name])) { back(); return; }
+        const changed = [...amounts].some(([name, amount]) => amount !== c.ingredients[name]);
+        if (!changed && notes.value.trim() === (c.notiz || "")) { back(); return; }
         if (await change((db, copy) => {
           const cocktail = copy.get(id);
+          setNote(cocktail, notes.value);
+          if (!changed) return;
           cocktail.ingredients = Object.fromEntries(Object.keys(cocktail.ingredients).map(name => [name, amounts.get(name)]));
           Object.assign(cocktail, totals(cocktail.ingredients, db.ingredients_meta));
         })) back();
@@ -654,6 +827,10 @@ function startApp() {
   function ownView(id, c) {
     const name = textField(c ? c.name : "", "Name des Cocktails", "Name");
     const ratings = c ? [...c.ratings] : RATERS.map(() => null);
+    const notes = noteField(c && c.notiz || "");
+    // Nach Umbenennen oder Löschen gibt es die Seite dahinter nicht mehr
+    const leave = (...path) => { trail.pop(); location.replace("#" + path.map(encodeURIComponent).join("/")); };
+    const [mode] = location.hash.slice(1).split("/");
     const card = el("div", { className: "card" });
     const rows = [];
     const addRow = (ingredient, amount) => {
@@ -682,12 +859,16 @@ function startApp() {
           { name: name.value, rows: rows.map(r => [r.select.value, r.field.value]), ratings });
       } catch (e) { alert(e.message); return; }
       save.disabled = true;   // zweimal tippen legt nicht zwei Cocktails an
-      const done = await change((db, copy) => { if (c) Object.assign(copy.get(id), entry); else db.cocktails.push(entry); });
+      const done = await change((db, copy) => {
+        const target = c ? Object.assign(copy.get(id), entry) : entry;
+        setNote(target, notes.value);
+        if (!c) db.cocktails.push(target);
+      });
       save.disabled = false;
       if (!done) return;
-      if (c) { back(); return; }
-      trail.pop();
-      location.replace("#enthalten/liste/" + encodeURIComponent(entry.name));   // den neuen Cocktail zeigen
+      if (!c) leave("enthalten", "liste", entry.name);   // den neuen Cocktail zeigen
+      else if (mode !== "datenbank" && entry.name !== id) leave(mode, "liste", entry.name);
+      else back();
     });
     return [
       el("h2", { textContent: "Name" }), name,
@@ -695,6 +876,7 @@ function startApp() {
       button("reset plain", "+ Zutat hinzufügen", () => addRow("", "")),
       el("p", { className: "small", textContent: "Zahlen gelten in cl, x bedeutet „nach Bedarf“. "
         + "Volumen und Alkohol werden berechnet." }),
+      el("h2", { textContent: "Zubereitung und Notizen" }), notes,
       el("h2", { textContent: "Bewertungen" }), ratingCard(ratings),
       save,
       button("reset plain", "Abbrechen", () => back()),
@@ -702,7 +884,7 @@ function startApp() {
         if (confirm(`„${c.name}“ löschen?`) && await change((db, copy) => {
           const gone = copy.get(id);
           db.cocktails = db.cocktails.filter(x => x !== gone);
-        })) back();
+        })) { if (mode === "datenbank") back(); else leave(mode, "liste"); }
       }) : null,
     ];
   }
@@ -710,18 +892,20 @@ function startApp() {
   // ── Navigation: #enthalten/liste/<Cocktail>/bewerten, "Zurück" geht einen Teil nach oben ──
 
   function content([first, second, id, last]) {
+    if (first === "ersatz") return ["Gleichwertige Zutaten", substituteView];
     if (first === "neu") return ["Neuer Cocktail", () => ownView(null, null)];
     if (first === "datenbank") {
       if (!second) return ["Datenbank", databaseView];
       if (index.has(second) && index.get(second).eigen) return ["Bearbeiten", () => ownView(second, index.get(second))];
-      if (index.has(second)) return ["Mengen", () => amountView(second, index.get(second))];
+      if (index.has(second)) return ["Bearbeiten", () => amountView(second, index.get(second))];
     }
     if (first === "enthalten" || first === "vorhanden") {
       if (!second) return [first === "enthalten" ? "Zutaten im Cocktail" : "Vorhandene Zutaten", () => ingredientView(first)];
       if (first === "vorhanden" && second === "listen") return ["Zutatenlisten", savedView];
       if (second === "liste" && !id) return ["", () => resultView(first)];   // Überschrift setzt resultView
       if (second === "liste" && index.has(id))
-        return last === "bewerten" ? ["Bewertungen", () => ratingView(id, index.get(id))]
+        return last === "bearbeiten" ? ["Bearbeiten", () => (index.get(id).eigen ? ownView : amountView)(id, index.get(id))]
+          : last === "bewerten" ? ["Bewertungen", () => ratingView(id, index.get(id))]
           : ["", () => cocktailView(first, id, index.get(id))];
     }
     return null;
